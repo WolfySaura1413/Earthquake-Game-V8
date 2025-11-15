@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lisbon 1755</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #1a1a1a; display: flex; justify-content: center; align-items: center;
+            min-height: 100vh; font-family: 'Courier New', monospace; color: #fff;
+        }
+        #gameContainer { text-align: center; }
+        canvas { border: 4px solid #8b7355; background: #2a2a2a; image-rendering: pixelated; image-rendering: crisp-edges; display:none; }
+        .screen { display: none; flex-direction: column; align-items: center; gap: 20px; padding: 40px; }
+        .screen.active { display: flex; }
+        h1 { font-size: 2.5em; color: #d4a574; text-shadow: 3px 3px 0 #000; }
+        button {
+            padding: 15px 30px; font-size: 1.2em; font-family: 'Courier New', monospace;
+            background: #8b4513; color: #fff; border: 3px solid #5a2d0c; cursor: pointer; transition: all 0.2s;
+        }
+        button:hover { background: #a0522d; transform: scale(1.05); }
+        .controls {
+            background: #2a2a2a; padding: 30px; border: 3px solid #8b7355; max-width: 500px;
+        }
+        .controls h2 { color: #d4a574; margin-bottom: 20px; }
+        .controls p { margin: 10px 0; font-size: 1.1em; }
+        .character-select { display: flex; gap: 30px; }
+        .char-option {
+            padding: 20px; border: 3px solid #8b7355; cursor: pointer; transition: all 0.3s;
+            background: #3a3a3a;
+        }
+        .char-option:hover { border-color: #d4a574; transform: scale(1.05); }
+        .char-option h3 { margin-bottom: 10px; color: #d4a574; }
+    </style>
+</head>
+<body>
+<div id="gameContainer">
+
+    <div id="titleScreen" class="screen active">
+        <h1>LISBON 1755</h1>
+        <p style="font-size: 1.2em; margin: 20px 0;">The Great Earthquake</p>
+        <button onclick="showCharacterSelect()">START GAME</button>
+    </div>
+
+    <div id="characterScreen" class="screen">
+        <h1>Choose Your Character</h1>
+        <div class="character-select">
+            <div class="char-option" onclick="selectCharacter('female')">
+                <h3>MAID</h3>
+                <p>A faithful servant of</p><p>the Convento do Carmo</p>
+            </div>
+            <div class="char-option" onclick="selectCharacter('male')">
+                <h3>MARQUÊS</h3>
+                <p>A nobleman visiting</p><p>the holy grounds</p>
+            </div>
+        </div>
+    </div>
+
+    <div id="controlsScreen" class="screen">
+        <div class="controls">
+            <h2>CONTROLS</h2>
+            <p>🎮 <strong>Move:</strong> WASD or Arrow Keys</p>
+            <p>⬆️ <strong>Jump:</strong> Spacebar</p>
+            <p>💬 <strong>Interact:</strong> Enter</p>
+            <p style="margin-top: 20px; color: #d4a574;">Find the hidden collectible!</p>
+        </div>
+        <button onclick="startGame()">Got it!</button>
+    </div>
+
+    <canvas id="gameCanvas" width="1000" height="600"></canvas>
+
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let gameState='title', playerGender='', player=null, npcs=[], interactPrompt=null, dialogBox=null;
+let earthquakeStarted=false, earthquakeTime=0, pauseTime=0, shakeOffset={x:0,y:0};
+let hasCollectible=false, collectible=null, enterPressed=false;
+let platforms=[], interactables=[], playerSpeech=null, isOutside=false;
+let outsideUnlocked=false, isClimbingOutside=false, outsidePlatforms=[];
+let rescuerNPC=null, rescuerWalking=false, rescuerTargetX=0;
+
+const keys={};
+window.addEventListener('keydown',e=>{
+    if(keys[e.key.toLowerCase()])return;
+    keys[e.key.toLowerCase()]=true;
+    if(e.key==='Enter' && gameState==='playing'){
+        if(!enterPressed){
+            enterPressed=true;
+            if(dialogBox){ dialogBox=null; }
+            else{ checkInteraction(); }
+        }
+    }
+});
+window.addEventListener('keyup',e=>{
+    keys[e.key.toLowerCase()]=false;
+    if(e.key==='Enter') enterPressed=false;
+});
+
+function showCharacterSelect(){
+    document.getElementById('titleScreen').classList.remove('active');
+    document.getElementById('characterScreen').classList.add('active');
+}
+
+function selectCharacter(gender){
+    playerGender=gender;
+    document.getElementById('characterScreen').classList.remove('active');
+    document.getElementById('controlsScreen').classList.add('active');
+}
+
+function startGame(){
+    document.getElementById('controlsScreen').classList.remove('active');
+    canvas.style.display='block';
+    gameState='playing';
+    initGame();
+    requestAnimationFrame(gameLoop);
+}
+
+function initGame(){
+    player={x:100,y:450,w:28,h:36,vx:0,vy:0,speed:3.5,jumpPower:11,grounded:false,facingRight:true};
+
+    platforms=[
+        {x:200,y:380,w:100,h:15},{x:350,y:320,w:100,h:15},{x:550,y:280,w:120,h:15},
+        {x:895,y:290,w:80,h:15},{x:1050,y:320,w:90,h:15},{x:1180,y:280,w:100,h:15},
+        {x:1320,y:240,w:90,h:15},{x:1450,y:200,w:100,h:15}
+    ];
+
+    collectible={x:1480,y:160,w:20,h:24,found:false};
+
+    interactables=[
+        {x:750,y:450,w:40,h:50,type:'candle'},
+        {x:850,y:430,w:60,h:70,type:'altar'},
+        {x:100,y:350,w:50,h:60,type:'statue'},
+        {x:920,y:250,w:50,h:60,type:'cat'},
+        {x:900,y:280,w:80,h:40,type:'window'}
+    ];
+
+    let outsideUnlocked=false;
+
+    npcs=[
+        {x:250,y:450,name:'Sister Maria',dialogue:'Bless you, child. The morning sun through our windows fills my heart with joy!',talked:false,mood:'happy',outfit:'nun',idleX:250},
+        {x:450,y:450,name:'Father António',dialogue:'These sacred halls have stood for generations. God protects this holy place.',talked:false,mood:'content',outfit:'priest',idleX:450},
+        {x:600,y:450,name:'Brother João',dialogue:'Something feels wrong today... The animals have been restless since dawn.',talked:false,mood:'worried',outfit:'monk',idleX:600},
+        {x:350,y:450,name:'Young Pilgrim',dialogue:'I walked for days to reach this magnificent church! All Saints\\\' Day is blessed!',talked:false,mood:'excited',outfit:'peasant',idleX:350},
+        {x:800,y:450,name:'His Holiness',dialogue:'My child... The Lord works in mysterious ways. What comes next is His will.',talked:false,isPope:true,mood:'serious',outfit:'pope',idleX:800},
+        {x:520,y:450,name:'Elderly Woman',dialogue:'I have prayed here since I was a girl. These stones are eternal, like God\\\'s love.',talked:false,mood:'calm',outfit:'elderly',idleX:520}
+    ];
+}
+
+function drawDetailedNPC(npc,x,y,s=1){
+    ctx.save();
+    if(npc.outfit==='nun'){ctx.fillStyle='#0a0a0a';ctx.fillRect(x,y+10*s,28*s,30*s);ctx.fillStyle='#1a1a1a';ctx.fillRect(x+14*s,y+10*s,14*s,30*s);ctx.fillStyle='#f5f5f5';ctx.fillRect(x+4*s,y+8*s,20*s,8*s);ctx.fillRect(x+6*s,y+14*s,16*s,4*s);ctx.fillStyle='#d4a574';ctx.fillRect(x+9*s,y+2*s,10*s,14*s);ctx.fillStyle='#c09060';ctx.fillRect(x+14*s,y+2*s,5*s,14*s);ctx.fillStyle='#0a0a0a';ctx.fillRect(x+6*s,y-2*s,16*s,6*s);}
+    if(npc.outfit==='priest'){ctx.fillStyle='#1a1a1a';ctx.fillRect(x,y+10*s,28*s,30*s);ctx.fillStyle='#0a0a0a';ctx.fillRect(x+14*s,y+10*s,14*s,30*s);ctx.fillStyle='#fff';ctx.fillRect(x+8*s,y+11*s,12*s,3*s);ctx.fillStyle='#d4a574';ctx.fillRect(x+9*s,y+2*s,10*s,14*s);ctx.fillStyle='#c09060';ctx.fillRect(x+14*s,y+2*s,5*s,14*s);ctx.fillStyle='#4a3020';ctx.fillRect(x+9*s,y-2*s,10*s,6*s);ctx.fillStyle='#3a2010';ctx.fillRect(x+14*s,y-2*s,5*s,6*s);}
+    if(npc.outfit==='monk'){ctx.fillStyle='#6b4423';ctx.fillRect(x,y+10*s,28*s,30*s);ctx.fillStyle='#5a3a1a';ctx.fillRect(x+14*s,y+10*s,14*s,30*s);ctx.fillStyle='#8b7355';ctx.fillRect(x+4*s,y+22*s,20*s,2*s);ctx.fillStyle='#d4a574';ctx.fillRect(x+9*s,y+2*s,10*s,14*s);ctx.fillStyle='#c09060';ctx.fillRect(x+14*s,y+2*s,5*s,14*s);ctx.fillStyle='#6b4423';ctx.fillRect(x+6*s,y-4*s,16*s,12*s);ctx.fillStyle='#5a3a1a';ctx.fillRect(x+14*s,y-4*s,8*s,12*s);}
+    if(npc.outfit==='pope'){ctx.fillStyle='#fff';ctx.fillRect(x,y+10*s,28*s,30*s);ctx.fillStyle='#f0f0f0';ctx.fillRect(x+14*s,y+10*s,14*s,30*s);ctx.fillStyle='#ffd700';ctx.fillRect(x+2*s,y+12*s,24*s,2*s);ctx.fillRect(x+2*s,y+36*s,24*s,2*s);ctx.fillStyle='#d4a574';ctx.fillRect(x+9*s,y+2*s,10*s,14*s);ctx.fillStyle='#c09060';ctx.fillRect(x+14*s,y+2*s,5*s,14*s);ctx.fillStyle='#fff';ctx.fillRect(x+7*s,y-12*s,14*s,16*s);ctx.fillStyle='#ffd700';ctx.fillRect(x+9*s,y-8*s,10*s,2*s);ctx.fillStyle='#f0f0f0';ctx.fillRect(x+14*s,y-12*s,7*s,16*s);}
+    if(npc.outfit==='peasant'){ctx.fillStyle='#8b6f47';ctx.fillRect(x,y+10*s,28*s,30*s);ctx.fillStyle='#7a5f37';ctx.fillRect(x+14*s,y+10*s,14*s,30*s);ctx.fillStyle='#d4a574';ctx.fillRect(x+9*s,y+2*s,10*s,14*s);ctx.fillStyle='#c09060';ctx.fillRect(x+14*s,y+2*s,5*s,14*s);ctx.fillStyle='#3a2010';ctx.fillRect(x+9*s,y-2*s,10*s,6*s);ctx.fillStyle='#2a1000';ctx.fillRect(x+14*s,y-2*s,5*s,6*s);}
+    if(npc.outfit==='elderly'){ctx.fillStyle='#3a3a3a';ctx.fillRect(x,y+10*s,28*s,30*s);ctx.fillStyle='#2a2a2a';ctx.fillRect(x+14*s,y+10*s,14*s,30*s);ctx.fillStyle='#5a4a4a';ctx.fillRect(x+2*s,y+10*s,24*s,8*s);ctx.fillStyle='#c9a882';ctx.fillRect(x+9*s,y+2*s,10*s,14*s);ctx.fillStyle='#b89872';ctx.fillRect(x+14*s,y+2*s,5*s,14*s);ctx.fillStyle='#9a9a9a';ctx.fillRect(x+9*s,y-2*s,10*s,6*s);ctx.fillStyle='#8a8a8a';ctx.fillRect(x+14*s,y-2*s,5*s,6*s);}
+    ctx.fillStyle='#d4a574';ctx.fillRect(x-2*s,y+14*s,4*s,14*s);ctx.fillRect(x+26*s,y+14*s,4*s,14*s);
+    ctx.fillStyle='#4a4a4a';ctx.fillRect(x+8*s,y+36*s,5*s,4*s);ctx.fillRect(x+15*s,y+36*s,5*s,4*s);
+    ctx.restore();
+}
+
+function drawExpression(npc,px,py,size){
+    ctx.fillStyle='#000';
+    const ey=py+size*0.35, l=px+size*0.32, r=px+size*0.58, es=size*0.08;
+    if(npc.mood==='happy'){ctx.fillRect(l,ey,es,es*0.7);ctx.fillRect(r,ey,es,es*0.7);ctx.beginPath();ctx.arc(px+size/2,py+size*0.55,size*0.15,0,Math.PI);ctx.fill();}
+    else if(npc.mood==='worried'){ctx.fillRect(l,ey,es*1.2,es*1.2);ctx.fillRect(r,ey,es*1.2,es*1.2);ctx.fillRect(px+size*0.4,py+size*0.65,size*0.2,es*0.5);}
+    else if(npc.mood==='excited'){ctx.fillRect(l,ey,es*1.3,es*1.3);ctx.fillRect(r,ey,es*1.3,es*1.3);ctx.beginPath();ctx.arc(px+size/2,py+size*0.52,size*0.18,0,Math.PI);ctx.fill();}
+    else if(npc.mood==='serious'){ctx.fillRect(l,ey,es,es*0.8);ctx.fillRect(r,ey,es,es*0.8);ctx.fillRect(px+size*0.38,py+size*0.6,size*0.24,es*0.4);}
+    else{ctx.fillRect(l,ey+es*0.2,es,es*0.7);ctx.fillRect(r,ey+es*0.2,es,es*0.7);ctx.fillRect(px+size*0.4,py+size*0.6,size*0.2,es*0.5);}
+}
+
+function drawPortrait(npc){
+    const px=70,py=420,size=70;
+    ctx.fillStyle='#3a2a1a';ctx.fillRect(px-8,py-8,size+16,size+16);
+    ctx.fillStyle='#d4a574';ctx.fillRect(px-5,py-5,size+10,size+10);
+    ctx.fillStyle='#2a2a2a';ctx.fillRect(px,py,size,size);
+    drawDetailedNPC(npc,px+21,py+12,1.8);
+    drawExpression(npc,px,py,size);
+}
+
+function checkInteraction(){
+    if(earthquakeStarted||dialogBox)return;
+    for(let n of npcs){
+        if(Math.abs(player.x-n.x)<60&&Math.abs(player.y-n.y)<40){
+            dialogBox={npc:n,text:n.dialogue,name:n.name};n.talked=true;
+            if(n.isPope){setTimeout(()=>{dialogBox=null;pauseTime=0;earthquakeStarted=true;},100);}
+            return;
+        }
+    }
+    for(let o of interactables){
+        if(Math.abs(player.x-o.x)<60&&Math.abs(player.y+player.h-o.y-o.h)<80){
+            if(o.type==='window'){
+                if(!outsideUnlocked){
+                    outsideUnlocked=true;isClimbingOutside=true;
+                    player.x=150;player.y=320;player.vy=0;
+                    outsidePlatforms=[
+                        {x:120,y:360,w:100,h:15},{x:280,y:310,w:90,h:15},{x:430,y:260,w:100,h:15},
+                        {x:590,y:210,w:90,h:15},{x:740,y:170,w:100,h:15},{x:890,y:130,w:90,h:15}
+                    ];
+                    collectible.x=910;collectible.y=95;
+                    dialogBox={text:'You climb through the window onto the exterior wall. The ground is far below - don\\\'t fall!',name:'Outside'};
+                }
+                return;
+            }
+            let txt={
+                candle:'A flickering candle illuminates the sacred space with warm light.',
+                altar:'The grand altar stands adorned with golden chalices and holy relics.',
+                statue:'A beautiful marble statue of a saint watches over the congregation.',
+                cat:'A black cat sits peacefully in the window, purring softly.'
+            };
+            dialogBox={text:txt[o.type],name:o.type};
+            return;
+        }
+    }
+
+    if(!hasCollectible && collectible && !collectible.found && isClimbingOutside){
+        if(Math.hypot(player.x-collectible.x,player.y-collectible.y)<50){
+            collectible.found=true;hasCollectible=true;
+            dialogBox={text:'You found the Sacred Chalice of Carmo!',name:'Sacred Discovery'};
+            setTimeout(()=>{if(hasCollectible&&isClimbingOutside){isClimbingOutside=false;player.x=250;player.y=450;player.vy=0;}},3000);
+        }
+    }
+}
+
+function update(){
+    if(gameState!=='playing')return;
+
+    if(rescuerWalking&&rescuerNPC){
+        if(Math.abs(rescuerNPC.x-rescuerTargetX)>3)resrcMove();else resrcStop();
+    }
+
+    if(earthquakeStarted)return quakeUpdate();
+
+    if(keys['a']||keys['arrowleft']){player.vx=-player.speed;player.facingRight=false;}
+    else if(keys['d']||keys['arrowright']){player.vx=player.speed;player.facingRight=true;}
+    else player.vx=0;
+
+    if((keys[' ']||keys['w']||keys['arrowup'])&&player.grounded){player.vy=-player.jumpPower;player.grounded=false;}
+
+    player.vy+=0.6;player.x+=player.vx;player.y+=player.vy;
+    if(player.y>=450){player.y=450;player.vy=0;player.grounded=true;}
+
+    player.grounded=false;
+    for(let p of isClimbingOutside?outsidePlatforms:platforms){
+        if(player.x+player.w>p.x&&player.x<p.x+p.w&&player.y+player.h>=p.y&&player.y+player.h<=p.y+20&&player.vy>=0){
+            player.y=p.y-player.h;player.vy=0;player.grounded=true;
+        }
+    }
+
+    if(player.y>=450){player.y=450;player.vy=0;player.grounded=true;}
+    if(player.x<0)player.x=0;
+
+    if(isClimbingOutside){
+        if(player.x>1000-player.w)player.x=1000-player.w;
+        if(player.y>600){fallReturn();}
+    }else if(player.x>1000-player.w)player.x=1000-player.w;
+
+    interactPrompt=null;
+    if(!dialogBox){
+        for(let n of npcs)if(Math.abs(player.x-n.x)<60&&Math.abs(player.y-n.y)<40){interactPrompt='Press ENTER';return;}
+        for(let o of interactables){
+            if(Math.abs(player.x-o.x)<60&&Math.abs(player.y+player.h-o.y-o.h)<80){
+                interactPrompt=o.type==='window'?(outsideUnlocked?'Press ENTER - Window':'Press ENTER - Climb Out'):'Press ENTER';
+                return;
+            }
+        }
+        if(!hasCollectible&&collectible&&!collectible.found&&isClimbingOutside){
+            if(Math.hypot(player.x-collectible.x,player.y-collectible.y)<50)interactPrompt='Press ENTER';
+        }
+    }
+}
+
+function resrcMove(){
+    if(rescuerNPC.x<rescuerTargetX)rescuerNPC.x+=2;else rescuerNPC.x-=2;
+}
+function resrcStop(){rescuerNPC.x=rescuerTargetX;rescuerWalking=false;rescuerNPC=null;}
+
+function quakeUpdate(){
+    pauseTime++;if(pauseTime<60)return; if(pauseTime===60)playerSpeech='Wait for me!';
+    earthquakeTime++;shakeOffset.x=(Math.random()-.5)*Math.min(earthquakeTime*.5,20);
+    shakeOffset.y=(Math.random()-.5)*Math.min(earthquakeTime*.5,20);
+    npcs.forEach(n=>{n.x+=8;if(earthquakeTime>100)n.x+=2;});
+    if(earthquakeTime>30&&!isOutside)player.x+=5;
+    if(player.x>1000&&!isOutside){isOutside=true;player.x=100;npcs.forEach(n=>{n.x=200+Math.random()*400;n.running=true;});}
+    if(isOutside)npcs.forEach(n=>{if(n.running)n.x+=3+Math.random()*2;});
+    if(earthquakeTime>400)gameState='ended';
+}
+
+function fallReturn(){
+    isClimbingOutside=false;player.x=400;player.y=450;player.vy=0;
+    rescuerNPC=npcs.find(n=>n.name==='Sister Maria');if(rescuerNPC){
+        rescuerNPC.x=player.x-60;rescuerTargetX=rescuerNPC.idleX;
+        dialogBox={npc:rescuerNPC,text:'Be more careful next time!',name:'Sister Maria'};
+        setTimeout(()=>{if(dialogBox&&dialogBox.name==='Sister Maria'){dialogBox=null;rescuerWalking=true;}},3000);
+    }
+}
+
+function draw(){
+    ctx.save();ctx.translate(shakeOffset.x,shakeOffset.y);
+    let camX=0;if(!isClimbingOutside&&player.x>500)camX=Math.min(player.x-500,0);ctx.translate(-camX,0);
+
+    if(isClimbingOutside){
+        let sky=ctx.createLinearGradient(0,0,0,600);sky.addColorStop(0,'#87ceeb');sky.addColorStop(1,'#b0d8f0');
+        ctx.fillStyle=sky;ctx.fillRect(0,0,1000,600);
+        ctx.fillStyle='#8b7355';ctx.fillRect(0,0,2000,600);
+        ctx.fillStyle='#9a8a7a';for(let i=0;i<20;i++)for(let j=0;j<15;j++)if((i+j)%2===0)ctx.fillRect(i*100+5,j*40+5,90,30);
+        ctx.fillStyle='#7a6a5a';for(let i=0;i<20;i++)for(let j=0;j<15;j++)if((i+j)%2===0)ctx.fillRect(i*100+70,j*40+5,25,30);
+
+        let windows=[{x:150,y:180},{x:350,y:220},{x:550,y:180},{x:750,y:200}];
+        windows.forEach(w=>{
+            ctx.fillStyle='#3a2a1a';ctx.fillRect(w.x,w.y,70,110);
+            ctx.fillStyle='#111';ctx.fillRect(w.x+5,w.y+5,60,100);
+            let c=['#ff3030','#ffd700','#0000ff','#00ff00'];for(let i=0;i<4;i++){ctx.fillStyle=c[i];ctx.fillRect(w.x+10+i*12,w.y+10,10,90);}
+        });
+
+        for(let p of outsidePlatforms){ctx.fillStyle='#444';ctx.fillRect(p.x,p.y,p.w,p.h);}
+        if(!collectible.found){ctx.fillStyle='#ffd700';ctx.fillRect(collectible.x,collectible.y,collectible.w,collectible.h);}
+        drawPlayer();if(dialogBox)drawDialog();if(interactPrompt)drawPrompt();if(playerSpeech)drawSpeech();
+        ctx.restore();return;
+    }
+
+    ctx.fillStyle='#3a2a2a';ctx.fillRect(0,0,2000,600);
+    ctx.fillStyle='#4a3a2a';ctx.fillRect(0,450,2000,150);
+    for(let p of platforms){ctx.fillStyle='#555';ctx.fillRect(p.x,p.y,p.w,p.h);}
+    npcs.forEach(n=>{drawDetailedNPC(n,n.x,n.y)});
+    if(!isClimbingOutside&&!earthquakeStarted&&gameState!=='ended')drawPlayer();
+    if(dialogBox)drawDialog();
+    if(interactPrompt)drawPrompt();
+    if(playerSpeech)drawSpeech();
+    ctx.restore();
+}
+
+function drawPlayer(){
+    ctx.fillStyle=playerGender==='male'?'#2a6b9a':'#9a2a6b';
+    ctx.fillRect(player.x,player.y,player.w,player.h);
+    ctx.fillStyle='#d4a574';ctx.fillRect(player.x+8,player.y-4,12,8);
+}
+
+function drawDialog(){
+    ctx.fillStyle='rgba(0,0,0,0.8)';ctx.fillRect(200,400,600,120);
+    ctx.strokeStyle='#d4a574';ctx.strokeRect(200,400,600,120);
+    ctx.fillStyle='#fff';ctx.font='18px Courier New';
+    if(dialogBox.name)ctx.fillText(dialogBox.name,220,430);
+    ctx.fillText(dialogBox.text,220,460);
+}
+
+function drawPrompt(){
+    ctx.fillStyle='#fff';ctx.font='20px Courier New';ctx.fillText(interactPrompt,player.x-10,player.y-10);
+}
+
+function drawSpeech(){
+    ctx.fillStyle='#fff';ctx.font='20px Courier New';ctx.fillText(playerSpeech,player.x,player.y-30);
+}
+
+function gameLoop(){update();ctx.clearRect(0,0,canvas.width,canvas.height);draw();if(gameState==='playing')requestAnimationFrame(gameLoop);}
+
+</script>
+</body>
+</html>
